@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PollBridge — kintone Webhookの「届かない」を「届く」に変える</title>
+  <meta name="description" content="計算フィールド・ルックアップ・API更新を1分間隔のポーリングで確実にWebhook化。コード不要、設定だけで解決。">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            'pb': {
+              blue:    '#00a2e8',
+              dark:    '#007ab8',
+              navy:    '#0d1f3c',
+              mid:     '#142d54',
+              light:   '#e6f6fd',
+            }
+          },
+          fontFamily: {
+            sans: ['Noto Sans JP', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* ---- Patterns & Backgrounds ---- */
+    .dot-grid {
+      background-image: radial-gradient(circle, rgba(0,162,232,0.18) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+
+    /* ---- Scroll Reveal ---- */
+    .reveal {
+      opacity: 0;
+      transform: translateY(22px);
+      transition: opacity 0.65s cubic-bezier(.16,1,.3,1), transform 0.65s cubic-bezier(.16,1,.3,1);
+    }
+    .reveal.visible { opacity: 1; transform: translateY(0); }
+
+    /* ---- Animations ---- */
+    @keyframes pulse-ring {
+      0%,100% { transform: scale(1); opacity: 1; }
+      50%      { transform: scale(0.75); opacity: 0.5; }
+    }
+    .pulse-dot { animation: pulse-ring 1.6s ease-in-out infinite; }
+
+    @keyframes blink {
+      0%,100% { opacity: 1; }
+      50%      { opacity: 0; }
+    }
+    .cursor { animation: blink 1s step-end infinite; }
+
+    @keyframes slide-in {
+      from { opacity: 0; transform: translateX(-8px); }
+      to   { opacity: 1; transform: translateX(0); }
+    }
+    .log-new { animation: slide-in 0.35s ease forwards; }
+
+    /* ---- Nav blur ---- */
+    .nav-blur {
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    /* ---- Gradient text ---- */
+    .gradient-text {
+      background: linear-gradient(130deg, #00a2e8 0%, #0056b3 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    /* ---- Terminal card ---- */
+    .terminal-card {
+      background: #0d1117;
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 14px;
+      box-shadow:
+        0 0 0 1px rgba(0,162,232,0.08),
+        0 20px 60px rgba(0,162,232,0.12),
+        0 8px 24px rgba(0,0,0,0.4);
+    }
+
+    /* ---- Form inputs on dark bg ---- */
+    .form-input {
+      background: rgba(255,255,255,0.07);
+      border: 1px solid rgba(255,255,255,0.15);
+      color: #fff;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .form-input::placeholder { color: rgba(147,197,253,0.3); }
+    .form-input:focus {
+      outline: none;
+      border-color: rgba(0,162,232,0.7);
+      box-shadow: 0 0 0 3px rgba(0,162,232,0.15);
+    }
+
+    /* ---- CTA button hover ---- */
+    .btn-primary {
+      background: #00a2e8;
+      transition: background 0.2s, box-shadow 0.2s, transform 0.15s;
+    }
+    .btn-primary:hover {
+      background: #007ab8;
+      box-shadow: 0 8px 32px rgba(0,162,232,0.35);
+      transform: translateY(-1px);
+    }
+    .btn-primary:active { transform: translateY(0); }
+
+    /* ---- Problem card accent ---- */
+    .card-accent-red    { border-left: 3px solid #f87171; }
+    .card-accent-orange { border-left: 3px solid #fb923c; }
+    .card-accent-purple { border-left: 3px solid #a78bfa; }
+  </style>
+</head>
+
+<body class="bg-white text-pb-navy font-sans antialiased overflow-x-hidden">
+
+  <!-- ═══════════════ NAV ═══════════════ -->
+  <header class="fixed top-0 left-0 right-0 z-50 nav-blur bg-white/90 border-b border-gray-100/80">
+    <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between">
+
+      <a href="#" class="flex items-center gap-2.5 group">
+        <div class="w-8 h-8 bg-pb-blue rounded-lg flex items-center justify-center shadow-sm group-hover:shadow-pb-blue/30 transition-shadow">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <circle cx="9" cy="9" r="5.5" stroke="white" stroke-width="1.6" stroke-opacity="0.45"/>
+            <path d="M9 6.5V9.5L11.5 12" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
+            <circle cx="14.5" cy="3.5" r="2" fill="white"/>
+            <line x1="12.7" y1="5.3" x2="11" y2="7" stroke="white" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <span class="font-bold text-pb-navy text-[17px] tracking-tight">PollBridge</span>
+      </a>
+
+      <a href="#form" class="btn-primary text-white text-sm font-semibold px-5 py-2.5 rounded-lg">
+        β版先行登録
+      </a>
+    </div>
+  </header>
+
+
+  <!-- ═══════════════ HERO ═══════════════ -->
+  <section class="relative pt-32 pb-28 overflow-hidden dot-grid">
+    <div class="absolute inset-0 bg-gradient-to-b from-white/70 via-white/40 to-white pointer-events-none"></div>
+    <!-- glow -->
+    <div class="absolute top-20 right-0 w-[520px] h-[520px] bg-pb-blue/6 rounded-full blur-3xl pointer-events-none"></div>
+
+    <div class="max-w-5xl mx-auto px-6 relative">
+      <div class="grid lg:grid-cols-[1fr_420px] gap-14 items-center">
+
+        <!-- Left: Copy -->
+        <div>
+          <div class="inline-flex items-center gap-2 bg-pb-light border border-pb-blue/20 text-pb-blue text-xs font-mono font-medium px-3.5 py-1.5 rounded-full mb-7 shadow-sm">
+            <span class="w-2 h-2 bg-pb-blue rounded-full pulse-dot inline-block"></span>
+            Closed Beta — 先着5社限定で無料サポート
+          </div>
+
+          <h1 class="text-[2.65rem] lg:text-[3.2rem] font-black leading-[1.15] mb-6 tracking-tight">
+            kintone Webhookの<br>
+            <span class="text-[2rem] lg:text-[2.5rem] text-red-400 opacity-85 line-through decoration-[3px]">「届かない」</span>を、<br>
+            設定だけで<span class="gradient-text">「届く」</span>に変える。
+          </h1>
+
+          <p class="text-gray-700 text-[1.05rem] leading-relaxed mb-9 max-w-[480px]">
+            計算フィールド、ルックアップ、APIによる更新。<br>
+            標準Webhookでは検知できない変化を、<br>
+            <strong class="text-pb-navy font-semibold">1分間隔のポーリング</strong>で確実にWebhook化します。
+          </p>
+
+          <div class="flex flex-col sm:flex-row gap-3.5">
+            <a href="#form" class="btn-primary text-white font-bold px-8 py-4 rounded-xl text-center text-[0.95rem] shadow-md">
+              無料で先行登録する →
+            </a>
+            <a href="#problems" class="border border-gray-300 text-gray-600 hover:border-pb-blue hover:text-pb-blue font-medium px-8 py-4 rounded-xl text-center text-[0.95rem] transition-colors duration-200">
+              なぜ必要か確認する
+            </a>
+          </div>
+        </div>
+
+        <!-- Right: Terminal visualization -->
+        <div class="terminal-card overflow-hidden">
+          <!-- Window chrome -->
+          <div class="flex items-center gap-2 px-4 py-3 border-b border-white/8">
+            <span class="w-3 h-3 rounded-full bg-red-500/70"></span>
+            <span class="w-3 h-3 rounded-full bg-yellow-400/70"></span>
+            <span class="w-3 h-3 rounded-full bg-green-500/70"></span>
+            <span class="ml-3 text-gray-400 text-xs font-mono">pollbridge — live monitor</span>
+          </div>
+
+          <div class="p-5 font-mono text-[12.5px]">
+            <!-- Config -->
+            <div class="text-gray-400 text-xs mb-3.5 uppercase tracking-wider">// 監視設定</div>
+            <div class="space-y-1 mb-5">
+              <div><span class="text-purple-400">app_id</span><span class="text-gray-400">: </span><span class="text-amber-300">"123"</span></div>
+              <div><span class="text-purple-400">interval</span><span class="text-gray-400">: </span><span class="text-cyan-300">60</span><span class="text-gray-400">s</span></div>
+              <div><span class="text-purple-400">watch_fields</span><span class="text-gray-400">: [</span></div>
+              <div class="pl-5"><span class="text-green-400">"$.入金状況"</span><span class="text-gray-400">,</span></div>
+              <div class="pl-5"><span class="text-green-400">"$.合計金額"</span></div>
+              <div><span class="text-gray-400">]</span></div>
+            </div>
+
+            <!-- Log -->
+            <div class="text-gray-400 text-xs mb-3 uppercase tracking-wider">// ポーリングログ</div>
+            <div id="log-container" class="space-y-1.5 text-[12.5px]">
+              <div class="flex gap-3 items-center">
+                <span class="text-gray-400 w-14">14:02:00</span>
+                <span class="text-gray-400 w-12">CHECK</span>
+                <span class="text-gray-400">No changes</span>
+              </div>
+              <div class="flex gap-3 items-center">
+                <span class="text-gray-400 w-14">14:03:00</span>
+                <span class="text-gray-400 w-12">CHECK</span>
+                <span class="text-gray-400">No changes</span>
+              </div>
+              <div class="flex gap-3 items-center">
+                <span class="text-gray-400 w-14">14:04:00</span>
+                <span class="text-pb-blue font-semibold w-12">CHANGE</span>
+                <span class="text-white">入金状況: 未払い → <span class="text-green-400">入金済</span></span>
+              </div>
+              <div class="flex gap-3 items-center">
+                <span class="text-gray-400 w-14">14:04:00</span>
+                <span class="text-green-400 font-semibold w-12">SENT</span>
+                <span class="text-gray-300">webhook fired ✓</span>
+              </div>
+            </div>
+
+            <!-- Status bar -->
+            <div class="mt-5 pt-4 border-t border-white/8 flex items-center gap-2.5">
+              <span class="w-2 h-2 bg-green-400 rounded-full pulse-dot flex-shrink-0"></span>
+              <span class="text-green-400 text-xs font-semibold">ACTIVE</span>
+              <span class="text-gray-400 text-xs ml-auto">
+                next check in <span id="countdown" class="text-gray-300 tabular-nums">43</span>s
+                <span class="cursor text-pb-blue ml-0.5">▌</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ═══════════════ PROBLEMS ═══════════════ -->
+  <section id="problems" class="py-24 bg-gray-50/70">
+    <div class="max-w-5xl mx-auto px-6">
+
+      <div class="text-center mb-14 reveal">
+        <div class="text-pb-blue text-xs font-mono font-semibold mb-3 tracking-widest uppercase">// The Problems</div>
+        <h2 class="text-3xl lg:text-[2.4rem] font-black text-pb-navy leading-snug">
+          なぜ、標準Webhookでは<br class="hidden lg:block">足りないのか
+        </h2>
+      </div>
+
+      <div class="grid md:grid-cols-3 gap-5">
+
+        <!-- Problem 1 -->
+        <div class="bg-white rounded-2xl p-7 shadow-sm border border-gray-100 card-accent-red reveal" style="transition-delay:.08s">
+          <div class="w-11 h-11 bg-red-50 rounded-xl flex items-center justify-center mb-5">
+            <i data-lucide="calculator" class="w-5 h-5 text-red-400"></i>
+          </div>
+          <div class="text-xs font-mono text-red-400 font-semibold mb-1.5 tracking-wider">PROBLEM_01</div>
+          <h3 class="text-lg font-bold text-pb-navy mb-3">計算・参照の壁</h3>
+          <p class="text-gray-700 text-[0.95rem] leading-relaxed">
+            「計算フィールド」や「ルックアップ」の値が裏側で変わっても、標準Webhookは反応しません。kintoneの内部処理はトリガー対象外です。
+          </p>
+        </div>
+
+        <!-- Problem 2 -->
+        <div class="bg-white rounded-2xl p-7 shadow-sm border border-gray-100 card-accent-orange reveal" style="transition-delay:.18s">
+          <div class="w-11 h-11 bg-orange-50 rounded-xl flex items-center justify-center mb-5">
+            <i data-lucide="bell-off" class="w-5 h-5 text-orange-400"></i>
+          </div>
+          <div class="text-xs font-mono text-orange-400 font-semibold mb-1.5 tracking-wider">PROBLEM_02</div>
+          <h3 class="text-lg font-bold text-pb-navy mb-3">ノイズの壁</h3>
+          <p class="text-gray-700 text-[0.95rem] leading-relaxed">
+            全ての更新が通知されるため、受け側で「特定のフィールドが変わった時だけ」のフィルタリング実装が必要です。本来の業務ロジックより複雑さが増します。
+          </p>
+        </div>
+
+        <!-- Problem 3 -->
+        <div class="bg-white rounded-2xl p-7 shadow-sm border border-gray-100 card-accent-purple reveal" style="transition-delay:.28s">
+          <div class="w-11 h-11 bg-purple-50 rounded-xl flex items-center justify-center mb-5">
+            <i data-lucide="server-crash" class="w-5 h-5 text-purple-400"></i>
+          </div>
+          <div class="text-xs font-mono text-purple-400 font-semibold mb-1.5 tracking-wider">PROBLEM_03</div>
+          <h3 class="text-lg font-bold text-pb-navy mb-3">運用の壁</h3>
+          <p class="text-gray-700 text-[0.95rem] leading-relaxed">
+            結局、自前でポーリング用のLambdaを立て、ハッシュ比較ロジックを書く「泥臭い保守」に追われていませんか？本来は業務自動化に集中すべきです。
+          </p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ═══════════════ SOLUTION ═══════════════ -->
+  <section id="solution" class="py-24 bg-white">
+    <div class="max-w-5xl mx-auto px-6">
+
+      <div class="text-center mb-14 reveal">
+        <div class="text-pb-blue text-xs font-mono font-semibold mb-3 tracking-widest uppercase">// The Solution</div>
+        <h2 class="text-3xl lg:text-[2.4rem] font-black text-pb-navy leading-snug">
+          PollBridgeなら、<br class="hidden lg:block">3ステップで解決
+        </h2>
+        <p class="text-gray-700 mt-4 max-w-lg mx-auto text-[0.95rem] leading-relaxed">
+          コードを1行も書かず、設定だけでkintoneの変化を確実にWebhook化。<br class="hidden lg:block">あなたのチームは、本来の業務自動化に集中できます。
+        </p>
+      </div>
+
+      <div class="max-w-[600px] mx-auto">
+
+        <!-- Step 1 -->
+        <div class="flex gap-7 mb-0 reveal">
+          <div class="flex flex-col items-center flex-shrink-0">
+            <div class="w-11 h-11 rounded-full bg-pb-blue flex items-center justify-center text-white font-bold text-base shadow-md shadow-pb-blue/25">1</div>
+            <div class="w-px flex-1 min-h-[72px] bg-gradient-to-b from-pb-blue/50 to-pb-blue/0 mt-2"></div>
+          </div>
+          <div class="pt-1.5 pb-12">
+            <h3 class="text-lg font-bold text-pb-navy mb-1.5">kintone APIトークンとURLを登録</h3>
+            <p class="text-gray-700 text-[0.95rem] leading-relaxed mb-4">
+              サブドメイン・アプリID・APIトークンをPollBridgeに登録するだけ。複雑な設定は一切不要です。
+            </p>
+            <div class="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 font-mono text-[12.5px] text-gray-500">
+              <span class="text-gray-400">app_url:</span>
+              <span> https://</span><span class="text-pb-blue">your-subdomain</span><span>.cybozu.com</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="flex gap-7 mb-0 reveal" style="transition-delay:.1s">
+          <div class="flex flex-col items-center flex-shrink-0">
+            <div class="w-11 h-11 rounded-full bg-pb-blue flex items-center justify-center text-white font-bold text-base shadow-md shadow-pb-blue/25">2</div>
+            <div class="w-px flex-1 min-h-[72px] bg-gradient-to-b from-pb-blue/50 to-pb-blue/0 mt-2"></div>
+          </div>
+          <div class="pt-1.5 pb-12">
+            <h3 class="text-lg font-bold text-pb-navy mb-1.5">監視フィールドを指定（JsonPath対応）</h3>
+            <p class="text-gray-700 text-[0.95rem] leading-relaxed mb-4">
+              変化を検知したいフィールドをJsonPathで指定。複数フィールドの組み合わせ条件も設定可能。
+            </p>
+            <div class="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 font-mono text-[12.5px]">
+              <div class="text-gray-400 text-[11px] mb-2"># 監視フィールド例</div>
+              <div class="text-purple-500">watch_fields<span class="text-gray-400">:</span></div>
+              <div class="pl-4 text-green-600">- "$.入金状況"</div>
+              <div class="pl-4 text-green-600">- "$.合計金額"</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="flex gap-7 reveal" style="transition-delay:.2s">
+          <div class="flex flex-col items-center flex-shrink-0">
+            <div class="w-11 h-11 rounded-full bg-pb-blue flex items-center justify-center text-white font-bold text-base shadow-md shadow-pb-blue/25">3</div>
+          </div>
+          <div class="pt-1.5">
+            <h3 class="text-lg font-bold text-pb-navy mb-1.5">変化があった時だけ、指定URLへWebhookを送信</h3>
+            <p class="text-gray-700 text-[0.95rem] leading-relaxed mb-4">
+              1分ごとのポーリングで変化を検知し、差分があった時だけWebhookを発火。ノイズのない、クリーンな通知が届きます。
+            </p>
+            <div class="bg-[#0d1117] border border-white/5 rounded-lg px-4 py-3.5 font-mono text-[12px]">
+              <div class="text-green-400 mb-2">POST <span class="text-gray-500">https://your-webhook.example.com</span></div>
+              <div class="text-gray-600">{</div>
+              <div class="text-gray-500 pl-4">"event": <span class="text-amber-300">"field_changed"</span>,</div>
+              <div class="text-gray-500 pl-4">"field": <span class="text-amber-300">"入金状況"</span>,</div>
+              <div class="text-gray-500 pl-4">"before": <span class="text-red-400">"未払い"</span>,</div>
+              <div class="text-gray-500 pl-4">"after": <span class="text-green-400">"入金済"</span>,</div>
+              <div class="text-gray-500 pl-4">"record_id": <span class="text-cyan-300">42</span></div>
+              <div class="text-gray-600">}</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ═══════════════ FORM ═══════════════ -->
+  <section id="form" class="py-28 bg-pb-navy relative overflow-hidden">
+    <!-- Background texture -->
+    <div class="absolute inset-0 dot-grid opacity-[0.14]"></div>
+    <!-- Glows -->
+    <div class="absolute top-0 right-0 w-[480px] h-[480px] bg-pb-blue/8 rounded-full blur-3xl pointer-events-none"></div>
+    <div class="absolute bottom-0 left-0 w-[320px] h-[320px] bg-pb-blue/5 rounded-full blur-2xl pointer-events-none"></div>
+
+    <div class="max-w-[540px] mx-auto px-6 relative">
+
+      <div class="text-center mb-10 reveal">
+        <div class="inline-flex items-center gap-2 bg-pb-blue/15 border border-pb-blue/25 text-pb-blue text-[11px] font-mono font-semibold px-3.5 py-1.5 rounded-full mb-6 tracking-wider uppercase">
+          <span class="w-2 h-2 bg-pb-blue rounded-full pulse-dot"></span>
+          Closed Beta — 先着5社限定
+        </div>
+        <h2 class="text-3xl lg:text-[2.2rem] font-black text-white mb-4 leading-snug">
+          クローズドβ版（無料）へ<br>優先案内
+        </h2>
+        <p class="text-blue-200 text-[0.95rem] leading-relaxed">
+          現在、初期ユーザー5社限定で、<br class="hidden sm:block">
+          あなたの環境に合わせた個別セットアップをサポート中です。
+        </p>
+      </div>
+
+      <!--
+        TODO: action属性にFormspreeのエンドポイントURLを設定してください。
+              例: action="https://formspree.io/f/YOUR_FORM_ID"
+      -->
+      <form action="#" method="POST"
+            class="bg-white/5 border border-white/10 rounded-2xl p-8 backdrop-blur-sm reveal"
+            style="transition-delay:.05s">
+
+        <div class="space-y-5">
+
+          <!-- Email -->
+          <div>
+            <label for="email" class="block text-sm font-semibold text-blue-100 mb-2">
+              メールアドレス <span class="text-pb-blue">*</span>
+            </label>
+            <input
+              type="email"
+              id="email"
+              name="email"
+              required
+              autocomplete="email"
+              placeholder="you@company.com"
+              class="form-input w-full rounded-lg px-4 py-3 text-[0.9rem]"
+            >
+          </div>
+
+          <!-- Situation -->
+          <div>
+            <label for="situation" class="block text-sm font-semibold text-blue-100 mb-2">
+              いま困っているアプリ・フィールドの状況
+            </label>
+            <textarea
+              id="situation"
+              name="situation"
+              rows="4"
+              placeholder="例：入金確認を自動化したい。請求書アプリの「入金状況」フィールドが変わったらSlackに通知したいが、ルックアップで更新されるため標準Webhookでは検知できない。"
+              class="form-input w-full rounded-lg px-4 py-3 text-[0.9rem] leading-relaxed resize-none"
+            ></textarea>
+          </div>
+
+          <!-- Submit -->
+          <button
+            type="submit"
+            class="btn-primary w-full text-white font-bold py-4 rounded-xl text-[0.95rem] shadow-lg"
+          >
+            今すぐ泥臭い保守から解放される →
+          </button>
+
+          <p class="text-center text-blue-300 text-xs">
+            スパムはしません。ご登録後、担当者から個別にご連絡します。
+          </p>
+        </div>
+      </form>
+    </div>
+  </section>
+
+
+  <!-- ═══════════════ FOOTER ═══════════════ -->
+  <footer class="bg-pb-mid py-8 border-t border-white/8">
+    <div class="max-w-5xl mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+      <div class="flex items-center gap-2">
+        <div class="w-6 h-6 bg-pb-blue rounded-md flex items-center justify-center">
+          <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
+            <circle cx="9" cy="9" r="5.5" stroke="white" stroke-width="1.6" stroke-opacity="0.5"/>
+            <path d="M9 6.5V9.5L11.5 12" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
+            <circle cx="14.5" cy="3.5" r="1.8" fill="white"/>
+          </svg>
+        </div>
+        <span class="text-white font-bold text-[0.9rem]">PollBridge</span>
+      </div>
+      <p class="text-blue-300/70 text-xs font-mono">© 2025 PollBridge. All rights reserved.</p>
+    </div>
+  </footer>
+
+
+  <!-- ═══════════════ SCRIPTS ═══════════════ -->
+  <script>
+    // Init Lucide icons
+    lucide.createIcons();
+
+    // ---- Scroll reveal ----
+    const revealObserver = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+        }
+      });
+    }, { threshold: 0.08, rootMargin: '0px 0px -40px 0px' });
+
+    document.querySelectorAll('.reveal').forEach(el => revealObserver.observe(el));
+
+    // ---- Countdown timer ----
+    let seconds = 43;
+    const countdownEl = document.getElementById('countdown');
+    setInterval(() => {
+      seconds = seconds <= 0 ? 60 : seconds - 1;
+      countdownEl.textContent = seconds;
+    }, 1000);
+
+    // ---- Live log animation ----
+    const logContainer = document.getElementById('log-container');
+    const logEvents = [
+      { time: '14:05:00', type: 'CHECK',  typeClass: 'text-gray-600',        msg: 'No changes',                      msgClass: 'text-gray-600' },
+      { time: '14:06:00', type: 'CHECK',  typeClass: 'text-gray-600',        msg: 'No changes',                      msgClass: 'text-gray-600' },
+      { time: '14:07:00', type: 'CHANGE', typeClass: 'text-pb-blue font-semibold', msg: '合計金額: ¥50,000 → <span class="text-amber-300">¥78,000</span>', msgClass: 'text-white' },
+      { time: '14:07:00', type: 'SENT',   typeClass: 'text-green-400 font-semibold', msg: 'webhook fired ✓',          msgClass: 'text-gray-400' },
+    ];
+
+    let logIdx = 0;
+    function addLogEntry() {
+      if (logIdx >= logEvents.length) return;
+      const ev = logEvents[logIdx++];
+
+      // Keep max 6 entries visible
+      const existing = logContainer.querySelectorAll('div');
+      if (existing.length >= 6) existing[0].remove();
+
+      const row = document.createElement('div');
+      row.className = 'flex gap-3 items-center log-new';
+      row.innerHTML = `
+        <span class="text-gray-700 w-14 flex-shrink-0">${ev.time}</span>
+        <span class="${ev.typeClass} w-12 flex-shrink-0">${ev.type}</span>
+        <span class="${ev.msgClass}">${ev.msg}</span>
+      `;
+      logContainer.appendChild(row);
+
+      const delay = ev.type === 'CHECK' ? 4200 : ev.type === 'CHANGE' ? 600 : 4800;
+      setTimeout(addLogEntry, delay);
+    }
+
+    setTimeout(addLogEntry, 3500);
+
+    // ---- Smooth scroll for anchor links ----
+    document.querySelectorAll('a[href^="#"]').forEach(link => {
+      link.addEventListener('click', e => {
+        const target = document.querySelector(link.getAttribute('href'));
+        if (target) {
+          e.preventDefault();
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    });
+  </script>
+
+</body>
+</html>
